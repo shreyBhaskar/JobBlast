@@ -1,0 +1,23 @@
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+
+# Personal data: resume text, contact details, disclosure answers,
+# answer bank, scraped listings, generated resumes, page screenshots
+data/
+
+# Dependencies and build output
+node_modules/
+npm-debug.log*
+*.log
+
+# LaTeX build artifacts
+*.aux
+*.out
+*.synctex.gz
+*.fls
+*.fdb_latexmk
+
+# OS noise
+.DS_Store
