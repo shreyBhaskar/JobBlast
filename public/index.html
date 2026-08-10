@@ -1,0 +1,989 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JobBlast — Job Application Assistant</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone@7.26.4/babel.min.js"></script>
+  <style>
+    body { background: #0b1020; }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-thumb { background: #334; border-radius: 4px; }
+  </style>
+</head>
+<body class="text-slate-200">
+<div id="root"></div>
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useCallback, useRef } = React;
+
+const api = {
+  async get(url) { const r = await fetch(url); if (!r.ok) throw new Error((await r.json()).error || r.statusText); return r.json(); },
+  async send(method, url, body) {
+    const r = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || r.statusText);
+    return data;
+  }
+};
+
+const STATUS_COLORS = {
+  applied: "bg-blue-500/20 text-blue-300",
+  responded: "bg-cyan-500/20 text-cyan-300",
+  interview: "bg-violet-500/20 text-violet-300",
+  offer: "bg-emerald-500/20 text-emerald-300",
+  rejected: "bg-rose-500/20 text-rose-300",
+  queued: "bg-slate-500/20 text-slate-300",
+  approved: "bg-amber-500/20 text-amber-300"
+};
+
+function Toast({ toast }) {
+  if (!toast) return null;
+  return (
+    <div className={"fixed bottom-5 right-5 z-50 px-4 py-3 rounded-lg shadow-xl text-sm font-medium " +
+      (toast.type === "error" ? "bg-rose-600 text-white" : "bg-emerald-600 text-white")}>
+      {toast.msg}
+    </div>
+  );
+}
+
+function ScoreBadge({ score }) {
+  const color = score >= 60 ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+    : score >= 35 ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
+    : "bg-slate-500/20 text-slate-400 border-slate-500/40";
+  return <span className={`px-2 py-0.5 rounded-full border text-xs font-semibold ${color}`}>{score}</span>;
+}
+
+// ---------------- Dashboard ----------------
+
+function Dashboard({ stats, refresh, notify, goTo }) {
+  if (!stats) return <div className="p-8 text-slate-400">Loading…</div>;
+  const pct = Math.min(100, Math.round((stats.todayCount / stats.dailyGoal) * 100));
+  const days = [...Array(14)].map((_, i) => {
+    const d = new Date(); d.setDate(d.getDate() - (13 - i));
+    const key = d.toISOString().slice(0, 10);
+    return { key, count: stats.byDay[key] || 0 };
+  });
+  const maxDay = Math.max(1, ...days.map(d => d.count));
+  const funnelOrder = ["applied", "responded", "interview", "offer", "rejected"];
+
+  return (
+    <div className="p-6 space-y-6 max-w-5xl mx-auto">
+      <div className="grid md:grid-cols-3 gap-4">
+        <div className="bg-slate-800/60 rounded-2xl p-5 border border-slate-700">
+          <div className="text-sm text-slate-400 mb-1">Today's applications</div>
+          <div className="text-4xl font-bold">{stats.todayCount}<span className="text-lg text-slate-400 font-normal"> / {stats.dailyGoal}</span></div>
+          <div className="mt-3 h-3 bg-slate-700 rounded-full overflow-hidden">
+            <div className="h-full bg-gradient-to-r from-blue-500 to-emerald-400 transition-all" style={{ width: pct + "%" }} />
+          </div>
+        </div>
+        <div className="bg-slate-800/60 rounded-2xl p-5 border border-slate-700">
+          <div className="text-sm text-slate-400 mb-1">Streak</div>
+          <div className="text-4xl font-bold">{stats.streak}<span className="text-lg text-slate-400 font-normal"> day{stats.streak === 1 ? "" : "s"}</span></div>
+          <div className="text-sm text-slate-400 mt-2">{stats.total} applications all-time</div>
+        </div>
+        <div className="bg-slate-800/60 rounded-2xl p-5 border border-slate-700">
+          <div className="text-sm text-slate-400 mb-1">Review queue</div>
+          <div className="text-4xl font-bold">{stats.queueSize}</div>
+          <button onClick={() => goTo("queue")} className="mt-2 text-sm text-blue-400 hover:text-blue-300">Start reviewing →</button>
+        </div>
+      </div>
+
+      <div className="bg-slate-800/60 rounded-2xl p-5 border border-slate-700">
+        <div className="text-sm text-slate-400 mb-3">Last 14 days</div>
+        <div className="flex items-end gap-1.5 h-24">
+          {days.map(d => (
+            <div key={d.key} className="flex-1 flex flex-col items-center gap-1" title={`${d.key}: ${d.count}`}>
+              <div className="w-full bg-blue-500/70 rounded-t" style={{ height: Math.max(2, (d.count / maxDay) * 80) + "px" }} />
+              <div className="text-[9px] text-slate-500">{d.key.slice(8)}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="grid md:grid-cols-2 gap-4">
+        <div className="bg-slate-800/60 rounded-2xl p-5 border border-slate-700">
+          <div className="text-sm text-slate-400 mb-3">Funnel</div>
+          {funnelOrder.map(s => (
+            <div key={s} className="flex items-center gap-3 mb-2">
+              <span className={`w-24 text-xs px-2 py-1 rounded capitalize ${STATUS_COLORS[s]}`}>{s}</span>
+              <div className="flex-1 h-2 bg-slate-700 rounded-full overflow-hidden">
+                <div className="h-full bg-blue-500" style={{ width: Math.min(100, (stats.funnel[s] / Math.max(1, stats.total)) * 100) + "%" }} />
+              </div>
+              <span className="text-sm w-8 text-right">{stats.funnel[s]}</span>
+            </div>
+          ))}
+        </div>
+        <div className="bg-slate-800/60 rounded-2xl p-5 border border-slate-700">
+          <div className="text-sm text-slate-400 mb-3">Follow-ups due ({stats.needsFollowUp.length})</div>
+          {stats.needsFollowUp.length === 0 && <div className="text-sm text-slate-500">Nothing needs a nudge right now.</div>}
+          <div className="space-y-2 max-h-48 overflow-y-auto">
+            {stats.needsFollowUp.map(a => (
+              <div key={a.id} className="text-sm flex justify-between gap-2 border-b border-slate-700/50 pb-1">
+                <span className="truncate">{a.title} · <span className="text-slate-400">{a.company}</span></span>
+                <span className="text-amber-400 text-xs whitespace-nowrap">applied {a.appliedAt.slice(0, 10)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+      <div className="text-xs text-slate-500">
+        {stats.lastFetch ? `Jobs last fetched ${new Date(stats.lastFetch).toLocaleString()}` : "No job fetch yet — use “Fetch jobs” in the Review Queue."}
+      </div>
+    </div>
+  );
+}
+
+// ---------------- Review Queue ----------------
+
+function ReviewQueue({ profile, notify, refreshStats }) {
+  const [queue, setQueue] = useState(null);
+  const [idx, setIdx] = useState(0);
+  const [tailoring, setTailoring] = useState(null);
+  const [tailorBusy, setTailorBusy] = useState(false);
+  const [fetchBusy, setFetchBusy] = useState(false);
+  const [tone, setTone] = useState(profile?.defaultTone || "professional");
+
+  const loadQueue = useCallback(async () => {
+    const q = await api.get("/api/queue");
+    setQueue(q);
+    setIdx(i => Math.min(i, Math.max(0, q.length - 1)));
+  }, []);
+  useEffect(() => { loadQueue(); }, [loadQueue]);
+  useEffect(() => { setTailoring(null); }, [idx]);
+
+  const job = queue && queue[idx];
+
+  const doFetch = async () => {
+    setFetchBusy(true);
+    try {
+      const r = await api.send("POST", "/api/jobs/fetch");
+      const detail = r.added > 0
+        ? `${r.added} new jobs added.`
+        : `No new jobs — all ${r.fetched} listings from your sources are already in JobBlast. Sources refresh over hours, not minutes.`;
+      notify(`Checked ${r.fetched} listings. ${detail}` +
+        (r.errors.length ? ` Source errors: ${r.errors.join("; ")}` : ""), r.errors.length ? "error" : "ok");
+      await loadQueue(); refreshStats();
+    } catch (e) { notify("Fetch failed: " + e.message, "error"); }
+    setFetchBusy(false);
+  };
+
+  const doSeed = async () => {
+    const r = await api.send("POST", "/api/jobs/seed");
+    notify(`Added ${r.added} sample jobs.`);
+    await loadQueue(); refreshStats();
+  };
+
+  const doSkip = useCallback(async () => {
+    if (!job) return;
+    await api.send("POST", `/api/jobs/${job.id}/skip`);
+    await loadQueue(); refreshStats();
+  }, [job, loadQueue, refreshStats]);
+
+  const doTailor = useCallback(async (force) => {
+    if (!job || tailorBusy) return;
+    setTailorBusy(true);
+    try {
+      const t = await api.send("POST", `/api/tailor/${job.id}`, { tone, force });
+      setTailoring(t);
+    } catch (e) { notify(e.message, "error"); }
+    setTailorBusy(false);
+  }, [job, tone, tailorBusy]);
+
+  const doApprove = useCallback(async () => {
+    if (!job) return;
+    window.open(job.url, "_blank");
+    try {
+      await api.send("POST", "/api/applications", { jobListingId: job.id });
+      notify(`Logged application to ${job.company}. Finish the submit on their site!`);
+      await loadQueue(); refreshStats();
+    } catch (e) { notify(e.message, "error"); }
+  }, [job, loadQueue, refreshStats]);
+
+  useEffect(() => {
+    const handler = (e) => {
+      if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+      if (e.key === "j") setIdx(i => Math.min((queue?.length || 1) - 1, i + 1));
+      if (e.key === "k") setIdx(i => Math.max(0, i - 1));
+      if (e.key === "s") doSkip();
+      if (e.key === "t") doTailor(false);
+      if (e.key === "a") doApprove();
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [queue, doSkip, doTailor, doApprove]);
+
+  const copy = (text, label) => { navigator.clipboard.writeText(text); notify(label + " copied to clipboard."); };
+
+  if (!queue) return <div className="p-8 text-slate-400">Loading…</div>;
+
+  return (
+    <div className="p-6 max-w-6xl mx-auto">
+      <div className="flex flex-wrap items-center gap-3 mb-4">
+        <button onClick={doFetch} disabled={fetchBusy}
+          className="px-4 py-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded-lg text-sm font-medium">
+          {fetchBusy ? "Fetching…" : "⟳ Fetch jobs"}
+        </button>
+        <button onClick={doSeed} className="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-lg text-sm">Load sample jobs</button>
+        <div className="text-sm text-slate-400">{queue.length} in queue</div>
+        <div className="ml-auto text-xs text-slate-500 hidden md:block">
+          Keys: <kbd className="px-1 bg-slate-700 rounded">j</kbd>/<kbd className="px-1 bg-slate-700 rounded">k</kbd> next/prev ·{" "}
+          <kbd className="px-1 bg-slate-700 rounded">t</kbd> tailor ·{" "}
+          <kbd className="px-1 bg-slate-700 rounded">a</kbd> approve & open ·{" "}
+          <kbd className="px-1 bg-slate-700 rounded">s</kbd> skip
+        </div>
+      </div>
+
+      {queue.length === 0 && (
+        <div className="text-center py-20 text-slate-400">
+          <div className="text-5xl mb-4">🎉</div>
+          <div className="text-lg">Queue is empty.</div>
+          <div className="text-sm mt-1">Fetch jobs from your sources, or load sample jobs to try the flow.</div>
+        </div>
+      )}
+
+      {job && (
+        <div className="grid lg:grid-cols-5 gap-4">
+          {/* Job list */}
+          <div className="lg:col-span-1 space-y-2 max-h-[75vh] overflow-y-auto pr-1">
+            {queue.map((j, i) => (
+              <button key={j.id} onClick={() => setIdx(i)}
+                className={`w-full text-left p-3 rounded-xl border text-sm transition ${i === idx
+                  ? "bg-blue-600/20 border-blue-500"
+                  : "bg-slate-800/60 border-slate-700 hover:border-slate-500"}`}>
+                <div className="flex justify-between items-start gap-1">
+                  <span className="font-medium leading-tight line-clamp-2">{j.title}</span>
+                  <ScoreBadge score={j.relevanceScore} />
+                </div>
+                <div className="text-xs text-slate-400 mt-1 truncate">{j.company}</div>
+              </button>
+            ))}
+          </div>
+
+          {/* Job detail */}
+          <div className="lg:col-span-2 bg-slate-800/60 rounded-2xl border border-slate-700 p-5 max-h-[75vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-bold leading-tight">{job.title}</h2>
+                <div className="text-slate-400 mt-1">{job.company} · {job.location || "—"}</div>
+              </div>
+              <ScoreBadge score={job.relevanceScore} />
+            </div>
+            <div className="flex flex-wrap gap-1.5 mt-3">
+              {job.reasons.map((r, i) => <span key={i} className="text-xs bg-slate-700/70 rounded-full px-2 py-0.5">{r}</span>)}
+            </div>
+            <div className="text-xs text-slate-500 mt-2">
+              {job.source}{job.postedDate ? ` · posted ${String(job.postedDate).slice(0, 10)}` : ""}
+              {job.salaryMin ? ` · $${(+job.salaryMin).toLocaleString()}–$${(+job.salaryMax || 0).toLocaleString()}` : ""}
+            </div>
+            <div className="flex gap-2 mt-4">
+              <button onClick={doApprove} className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-semibold">✓ Approve & Open</button>
+              <button onClick={() => doTailor(false)} disabled={tailorBusy} className="px-4 py-2 bg-violet-600 hover:bg-violet-500 disabled:opacity-50 rounded-lg text-sm font-semibold">
+                {tailorBusy ? "Tailoring…" : "✨ Tailor"}
+              </button>
+              <button onClick={doSkip} className="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-lg text-sm">Skip</button>
+            </div>
+            <hr className="border-slate-700 my-4" />
+            <div className="text-sm whitespace-pre-wrap leading-relaxed text-slate-300">{job.description || "No description available."}</div>
+          </div>
+
+          {/* Tailoring panel */}
+          <div className="lg:col-span-2 bg-slate-800/60 rounded-2xl border border-slate-700 p-5 max-h-[75vh] overflow-y-auto">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="font-semibold">Tailored documents</h3>
+              <select value={tone} onChange={e => setTone(e.target.value)}
+                className="bg-slate-700 rounded-lg text-sm px-2 py-1 border border-slate-600">
+                {(profile?.coverLetterTones || ["professional"]).map(t => <option key={t} value={t}>{t}</option>)}
+              </select>
+            </div>
+            {!tailoring && !tailorBusy && (
+              <div className="text-sm text-slate-500 py-8 text-center">
+                Press <kbd className="px-1 bg-slate-700 rounded">t</kbd> or click ✨ Tailor to generate
+                job-specific resume bullets and a cover letter.
+              </div>
+            )}
+            {tailorBusy && <div className="text-sm text-slate-400 py-8 text-center animate-pulse">Tailoring for {job.company}…</div>}
+            {tailoring && !tailorBusy && (
+              <div className="space-y-4">
+                <div className="text-xs text-slate-500">{tailoring.engine} · tone: {tailoring.tone}
+                  <button onClick={() => doTailor(true)} className="ml-2 text-blue-400 hover:text-blue-300">regenerate</button>
+                </div>
+                {tailoring.fit_summary && <div className="text-sm bg-slate-700/40 rounded-lg p-3">{tailoring.fit_summary}</div>}
+                <div>
+                  <div className="flex justify-between items-center mb-1">
+                    <div className="text-sm font-medium text-slate-300">Resume bullets</div>
+                    <button onClick={() => copy(tailoring.resume_bullets.map(b => "• " + b).join("\n"), "Bullets")}
+                      className="text-xs text-blue-400 hover:text-blue-300">copy</button>
+                  </div>
+                  <ul className="text-sm space-y-1.5 list-disc pl-5 text-slate-300">
+                    {tailoring.resume_bullets.map((b, i) => <li key={i}>{b}</li>)}
+                  </ul>
+                </div>
+                <div>
+                  <div className="flex justify-between items-center mb-1">
+                    <div className="text-sm font-medium text-slate-300">Cover letter <span className="text-slate-500">(editable)</span></div>
+                    <button onClick={() => copy(tailoring.cover_letter, "Cover letter")}
+                      className="text-xs text-blue-400 hover:text-blue-300">copy</button>
+                  </div>
+                  <textarea value={tailoring.cover_letter}
+                    onChange={e => setTailoring({ ...tailoring, cover_letter: e.target.value })}
+                    onBlur={() => api.send("PUT", `/api/tailor/${job.id}`, { cover_letter: tailoring.cover_letter })}
+                    rows={12}
+                    className="w-full bg-slate-900/70 border border-slate-700 rounded-lg p-3 text-sm leading-relaxed" />
+                </div>
+                {tailoring.matched_keywords?.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {tailoring.matched_keywords.map((k, i) =>
+                      <span key={i} className="text-xs bg-violet-500/20 text-violet-300 rounded-full px-2 py-0.5">{k}</span>)}
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-700">
+                  <a href={`/api/download/${job.id}/cover_letter.txt`}
+                    className="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded-lg text-xs font-medium">⬇ cover_letter.txt</a>
+                  {tailoring.latex_resume ? (
+                    <React.Fragment>
+                      <a href={`/api/download/${job.id}/resume.tex`}
+                        className="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded-lg text-xs font-medium">⬇ resume.tex</a>
+                      <a href={`/api/download/${job.id}/resume.pdf`}
+                        className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 rounded-lg text-xs font-medium">⬇ resume.pdf</a>
+                    </React.Fragment>
+                  ) : (
+                    <span className="text-xs text-slate-500 self-center">Add a LaTeX skeleton in Profile (+ API key) for tailored .tex/.pdf</span>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------- Auto-Apply ----------------
+
+function AutoApply({ notify, refreshStats }) {
+  const [st, setSt] = useState(null);
+  const [prepared, setPrepared] = useState([]);
+  const [detail, setDetail] = useState(null);
+  const [costs, setCosts] = useState(null);
+
+  const load = useCallback(async () => {
+    const [s, p, c] = await Promise.all([
+      api.get("/api/auto/status"), api.get("/api/prepared"), api.get("/api/costs")
+    ]);
+    setSt(s); setPrepared(p); setCosts(c);
+  }, []);
+
+  useEffect(() => { load(); const t = setInterval(load, 4000); return () => clearInterval(t); }, [load]);
+
+  const setSetting = async (k, v) => {
+    const s = await api.send("PUT", "/api/auto/settings", { [k]: v });
+    setSt({ ...st, settings: s });
+  };
+
+  const openOne = async (p) => {
+    notify(`Opening ${p.company}…`);
+    try {
+      const r = await api.send("POST", `/api/prepared/${p.id}/open`);
+      notify(`Filled ${r.replayed} fields. Review it in the browser window, then mark it submitted here.`);
+    } catch (e) { notify(e.message, "error"); }
+  };
+
+  const markSubmitted = async (p) => {
+    const r = await api.send("POST", `/api/prepared/${p.id}/submitted`);
+    notify(
+      r.corrections > 0
+        ? `Logged ${p.company}. Learned ${r.corrections} correction(s) you made, plus ${r.learned} answers.`
+        : `Logged ${p.company}. Saved ${r.learned} answers (read from ${r.source}).`
+    );
+    load(); refreshStats();
+  };
+
+  if (!st) return <div className="p-8 text-slate-400">Loading…</div>;
+  const s = st.settings;
+  const ready = prepared.filter(p => p.status === "ready");
+  const parked = prepared.filter(p => p.status === "parked" || p.status === "failed");
+
+  const num = (k, label, hint) => (
+    <label className="flex items-center gap-2 text-sm">
+      <input type="number" value={s[k]} onChange={e => setSetting(k, +e.target.value)}
+        className="w-20 bg-slate-900/70 border border-slate-700 rounded-lg px-2 py-1 text-sm" />
+      <span className="text-slate-400">{label}</span>
+      {hint && <span className="text-xs text-slate-600">{hint}</span>}
+    </label>
+  );
+
+  return (
+    <div className="p-6 max-w-6xl mx-auto space-y-5">
+      {!st.hasApiKey && (
+        <div className="bg-rose-600/20 border border-rose-500/40 rounded-xl p-4 text-sm">
+          No API key found. Paste it into <code className="bg-slate-900 px-1 rounded">jobblast/.env</code> and restart the server.
+        </div>
+      )}
+
+      <div className="bg-slate-800/60 border border-slate-700 rounded-2xl p-5">
+        <div className="flex flex-wrap items-center gap-4">
+          <button onClick={async () => {
+            if (st.running) { await api.send("POST", "/api/auto/stop"); notify("Stopping after in-flight applications finish."); }
+            else { const r = await api.send("POST", "/api/auto/start"); notify(r.ok ? "Running. It will keep filling until the queue runs dry." : r.error, r.ok ? "ok" : "error"); }
+            load();
+          }}
+            className={`px-5 py-2.5 rounded-lg font-semibold ${st.running ? "bg-rose-600 hover:bg-rose-500" : "bg-emerald-600 hover:bg-emerald-500"}`}>
+            {st.running ? "■ Stop" : "▶ Start auto-apply"}
+          </button>
+          <span className="text-xs text-slate-500 border border-slate-700 rounded-lg px-2 py-1">
+            Never submits. It fills and stops.
+          </span>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={s.headless} onChange={e => setSetting("headless", e.target.checked)} />
+            <span>Headless <span className="text-xs text-slate-500">(hide the browser)</span></span>
+          </label>
+          {st.running && <span className="text-sm text-emerald-400 animate-pulse">● {st.active} in flight</span>}
+          <div className="ml-auto text-sm text-slate-400">
+            Spend today: <span className="text-slate-100 font-semibold">${(costs?.today || 0).toFixed(3)}</span>
+            <span className="text-xs text-slate-600"> / total ${(costs?.total || 0).toFixed(2)}</span>
+          </div>
+        </div>
+        <div className="grid md:grid-cols-3 gap-3 mt-4 pt-4 border-t border-slate-700">
+          {num("concurrency", "at a time")}
+          {num("minScore", "min score")}
+          {num("maxPerCompany", "max per company/day")}
+          {num("maxPerDay", "max per day")}
+          {num("maxAgeDays", "max posting age (days)")}
+          <label className="flex items-center gap-2 text-sm">
+            <input type="number" step="0.5" value={s.maxSpendPerDay}
+              onChange={e => setSetting("maxSpendPerDay", +e.target.value)}
+              className="w-20 bg-slate-900/70 border border-slate-700 rounded-lg px-2 py-1 text-sm" />
+            <span className="text-slate-400">max $ per day</span>
+            <span className="text-xs text-amber-500">hard stop</span>
+          </label>
+        </div>
+        {(costs?.today || 0) >= (s.maxSpendPerDay || Infinity) && (
+          <div className="mt-3 text-sm bg-amber-500/15 border border-amber-500/40 rounded-lg p-2 text-amber-300">
+            Daily spend cap reached. Raise it above to keep going, or resume tomorrow.
+          </div>
+        )}
+      </div>
+
+      <AnswerBank notify={notify} />
+
+      <div className="grid md:grid-cols-2 gap-4">
+        <div>
+          <h3 className="font-semibold mb-2">Ready to submit ({ready.length})</h3>
+          <div className="space-y-2 max-h-[52vh] overflow-y-auto pr-1">
+            {ready.length === 0 && <div className="text-sm text-slate-500">Nothing prepared yet. Press start.</div>}
+            {ready.map(p => (
+              <div key={p.id} className="bg-slate-800/60 border border-slate-700 rounded-xl p-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-medium truncate">{p.title}</div>
+                    <div className="text-sm text-slate-400">{p.company}</div>
+                    <div className="text-xs text-slate-500 mt-1">
+                      {p.note}
+                      {p.needsReview?.length > 0 && <span className="text-amber-400"> · {p.needsReview.length} need review</span>}
+                    </div>
+                  </div>
+                  {p.resumeAttached && <span className="text-xs bg-emerald-500/20 text-emerald-300 rounded px-1.5 py-0.5 whitespace-nowrap">resume ✓</span>}
+                </div>
+                <div className="flex gap-2 mt-2">
+                  <button onClick={() => openOne(p)} className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 rounded-lg text-xs font-semibold">Open &amp; review</button>
+                  <button onClick={() => markSubmitted(p)} className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-xs font-semibold">I submitted it</button>
+                  <button onClick={() => setDetail(detail?.id === p.id ? null : p)} className="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded-lg text-xs">details</button>
+                  <button onClick={async () => { await api.send("POST", `/api/prepared/${p.id}/dismiss`); load(); }} className="px-3 py-1.5 text-xs text-slate-500 hover:text-slate-300">discard</button>
+                </div>
+                {detail?.id === p.id && (
+                  <div className="mt-3 pt-3 border-t border-slate-700 space-y-2">
+                    {p.screenshot && <img src={p.screenshot} alt="" className="rounded-lg border border-slate-700 w-full" />}
+                    {p.needsReview?.map((r, i) => (
+                      <div key={i} className="text-xs bg-amber-500/10 border border-amber-500/30 rounded p-2">
+                        <div className="text-amber-300 font-medium">{r.label}</div>
+                        <div className="text-slate-300 mt-0.5">{r.value || <em className="text-slate-500">empty</em>}</div>
+                        <div className="text-slate-500">{r.why}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <h3 className="font-semibold mb-2">Needs you ({parked.length})</h3>
+          <div className="space-y-2 max-h-[26vh] overflow-y-auto pr-1">
+            {parked.length === 0 && <div className="text-sm text-slate-500">Nothing parked.</div>}
+            {parked.map(p => (
+              <div key={p.id} className="bg-slate-800/60 border border-amber-700/40 rounded-xl p-3">
+                <div className="font-medium text-sm">{p.title}</div>
+                <div className="text-xs text-slate-400">{p.company}</div>
+                <div className="text-xs text-amber-400 mt-1">{p.note}</div>
+                <a href={p.url} target="_blank" className="text-xs text-blue-400 hover:text-blue-300">open manually →</a>
+              </div>
+            ))}
+          </div>
+
+          <h3 className="font-semibold mt-5 mb-2">Activity</h3>
+          <div className="bg-slate-900/60 border border-slate-700 rounded-xl p-3 max-h-[22vh] overflow-y-auto font-mono text-[11px] space-y-1">
+            {st.log.map((l, i) => (
+              <div key={i} className={l.level === "error" ? "text-rose-400" : l.level === "warn" ? "text-amber-400" : "text-slate-400"}>
+                {l.at.slice(11, 19)} {l.msg}
+              </div>
+            ))}
+            {st.log.length === 0 && <div className="text-slate-600">idle</div>}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------- Answer bank ----------------
+
+function AnswerBank({ notify }) {
+  const [bank, setBank] = useState(null);
+  const [q, setQ] = useState("");
+  const load = useCallback(async () => setBank(await api.get("/api/answers")), []);
+  useEffect(() => { load(); }, [load]);
+  if (!bank) return null;
+
+  const keys = Object.keys(bank).filter(k => !q || k.includes(q.toLowerCase()) || String(bank[k]).toLowerCase().includes(q.toLowerCase()));
+
+  return (
+    <div className="bg-slate-800/60 border border-slate-700 rounded-2xl p-5 space-y-3">
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="font-semibold">🧠 Answer bank <span className="text-xs font-normal text-slate-500">({Object.keys(bank).length} learned)</span></h3>
+        <input value={q} onChange={e => setQ(e.target.value)} placeholder="search…"
+          className="bg-slate-900/70 border border-slate-700 rounded-lg px-2 py-1 text-sm w-40" />
+      </div>
+      <p className="text-xs text-slate-500">
+        Every answer you actually submitted, reused automatically on future applications. Edit anything wrong here and it stays fixed.
+      </p>
+      {keys.length === 0 && <div className="text-sm text-slate-500">Nothing learned yet. Submit an application and it fills up.</div>}
+      <div className="space-y-1.5 max-h-72 overflow-y-auto">
+        {keys.map(k => (
+          <div key={k} className="grid grid-cols-2 gap-2 items-center">
+            <div className="text-xs text-slate-400 truncate" title={k}>{k}</div>
+            <input defaultValue={bank[k]}
+              onBlur={async e => {
+                if (e.target.value === bank[k]) return;
+                await api.send("PUT", "/api/answers", { [k]: e.target.value });
+                notify("Answer updated. It will be used from now on.");
+                load();
+              }}
+              className="bg-slate-900/70 border border-slate-700 rounded-lg px-2 py-1 text-sm" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ---------------- Projects to build ----------------
+
+function Projects({ notify }) {
+  const [items, setItems] = useState(null);
+  const load = useCallback(async () => setItems(await api.get("/api/projects")), []);
+  useEffect(() => { load(); }, [load]);
+  if (!items) return <div className="p-8 text-slate-400">Loading…</div>;
+
+  const toggle = async (p) => { await api.send("PATCH", `/api/projects/${p.id}`, { built: !p.built }); load(); };
+
+  return (
+    <div className="p-6 max-w-4xl mx-auto space-y-3">
+      <p className="text-sm text-slate-400">
+        Every project the AI put on a tailored resume is logged here with build steps. Build them and tick them off.
+      </p>
+      {items.length === 0 && <div className="text-slate-500 text-sm">Nothing yet. Tailor a job and projects will appear.</div>}
+      {items.map(p => (
+        <div key={p.id} className={`rounded-xl border p-4 ${p.built ? "bg-emerald-900/20 border-emerald-700/40" : "bg-slate-800/60 border-slate-700"}`}>
+          <div className="flex items-start gap-3">
+            <input type="checkbox" checked={p.built} onChange={() => toggle(p)} className="mt-1" />
+            <div className="flex-1 min-w-0">
+              <div className="font-semibold">{p.name}</div>
+              <div className="text-xs text-violet-300 mt-0.5">{p.stack}</div>
+              <div className="text-xs text-slate-500">on resume for: {p.forJob}</div>
+              <ul className="text-sm text-slate-300 list-disc pl-5 mt-2 space-y-0.5">
+                {(p.bullets || []).map((b, i) => <li key={i}>{b}</li>)}
+              </ul>
+              {p.build_notes && (
+                <div className="text-sm text-slate-400 mt-2 bg-slate-900/60 rounded-lg p-3">
+                  <div className="text-xs uppercase tracking-wide text-slate-500 mb-1">How to build it</div>
+                  {p.build_notes}
+                </div>
+              )}
+            </div>
+            <button onClick={async () => { await api.send("DELETE", `/api/projects/${p.id}`); load(); }}
+              className="text-xs text-slate-600 hover:text-rose-400">remove</button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ---------------- Tracker ----------------
+
+function Tracker({ notify, refreshStats }) {
+  const [apps, setApps] = useState(null);
+  const [editing, setEditing] = useState(null);
+
+  const load = useCallback(async () => setApps(await api.get("/api/applications")), []);
+  useEffect(() => { load(); }, [load]);
+
+  const update = async (id, patch) => {
+    try {
+      await api.send("PATCH", `/api/applications/${id}`, patch);
+      await load(); refreshStats();
+    } catch (e) { notify(e.message, "error"); }
+  };
+
+  if (!apps) return <div className="p-8 text-slate-400">Loading…</div>;
+
+  return (
+    <div className="p-6 max-w-6xl mx-auto">
+      <div className="flex items-center justify-between mb-4">
+        <div className="text-sm text-slate-400">{apps.length} application{apps.length === 1 ? "" : "s"}</div>
+        <a href="/api/export.csv" className="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-lg text-sm">⬇ Export CSV</a>
+      </div>
+      {apps.length === 0 && (
+        <div className="text-center py-20 text-slate-400">No applications logged yet — approve jobs from the Review Queue.</div>
+      )}
+      <div className="space-y-2">
+        {apps.map(a => (
+          <div key={a.id} className="bg-slate-800/60 border border-slate-700 rounded-xl p-4">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex-1 min-w-[200px]">
+                <a href={a.url} target="_blank" className="font-medium hover:text-blue-400">{a.title}</a>
+                <div className="text-sm text-slate-400">{a.company} · applied {a.appliedAt.slice(0, 10)}</div>
+              </div>
+              <select value={a.status} onChange={e => update(a.id, { status: e.target.value })}
+                className={`rounded-lg text-sm px-3 py-1.5 border border-slate-600 capitalize ${STATUS_COLORS[a.status]} bg-slate-800`}>
+                {["applied", "responded", "interview", "offer", "rejected"].map(s => <option key={s} value={s}>{s}</option>)}
+              </select>
+              <button onClick={() => setEditing(editing === a.id ? null : a.id)}
+                className="text-sm text-slate-400 hover:text-slate-200">{editing === a.id ? "close" : "notes"}</button>
+            </div>
+            {a.status === "applied" && a.followUpDate && new Date(a.followUpDate) <= new Date() && (
+              <div className="text-xs text-amber-400 mt-2">⏰ Follow-up due — no response in 7+ days</div>
+            )}
+            {editing === a.id && (
+              <textarea defaultValue={a.notes} placeholder="Notes (recruiter names, interview dates, …)"
+                onBlur={e => update(a.id, { notes: e.target.value })}
+                rows={3} className="mt-3 w-full bg-slate-900/70 border border-slate-700 rounded-lg p-3 text-sm" />
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ---------------- Profile ----------------
+
+const inputCls = "w-full bg-slate-900/70 border border-slate-700 rounded-lg p-2.5 text-sm";
+
+function Field({ label, hint, children }) {
+  return (
+    <div>
+      <label className="block text-sm font-medium text-slate-300 mb-1">{label}</label>
+      {children}
+      {hint && <div className="text-xs text-slate-500 mt-1">{hint}</div>}
+    </div>
+  );
+}
+
+// List fields are edited as plain text and only parsed into arrays on Save,
+// so typing commas/spaces is never mangled mid-keystroke.
+function toEditable(profile) {
+  if (!profile) return null;
+  return {
+    ...profile,
+    targetRoles: profile.targetRoles.join(", "),
+    targetLocations: profile.targetLocations.join(", "),
+    excludedCompanies: profile.excludedCompanies.join(", "),
+    coverLetterTones: profile.coverLetterTones.join(", "),
+    sources: {
+      ...profile.sources,
+      greenhouseBoards: profile.sources.greenhouseBoards.join(", "),
+      leverCompanies: profile.sources.leverCompanies.join(", ")
+    }
+  };
+}
+
+function Profile({ profile, setProfile, notify }) {
+  const [form, setForm] = useState(() => toEditable(profile));
+  useEffect(() => setForm(toEditable(profile)), [profile]);
+  if (!form) return <div className="p-8 text-slate-400">Loading…</div>;
+
+  const set = (k, v) => setForm({ ...form, [k]: v });
+  const setSource = (k, v) => setForm({ ...form, sources: { ...form.sources, [k]: v } });
+  const csv = (v) => String(v).split(",").map(s => s.trim()).filter(Boolean);
+  const tones = csv(form.coverLetterTones);
+
+  const save = async () => {
+    try {
+      const payload = {
+        ...form,
+        targetRoles: csv(form.targetRoles),
+        targetLocations: csv(form.targetLocations),
+        excludedCompanies: csv(form.excludedCompanies),
+        coverLetterTones: tones.length ? tones : ["professional"],
+        sources: {
+          ...form.sources,
+          greenhouseBoards: csv(form.sources.greenhouseBoards),
+          leverCompanies: csv(form.sources.leverCompanies)
+        }
+      };
+      if (!payload.coverLetterTones.includes(payload.defaultTone)) {
+        payload.defaultTone = payload.coverLetterTones[0];
+      }
+      const saved = await api.send("PUT", "/api/profile", payload);
+      setProfile(saved);
+      notify("Profile saved.");
+    } catch (e) { notify(e.message, "error"); }
+  };
+
+  const input = inputCls;
+
+  return (
+    <div className="p-6 max-w-3xl mx-auto space-y-5">
+      <div className="grid md:grid-cols-2 gap-4">
+        <Field label="Your name">
+          <input className={input} value={form.name} onChange={e => set("name", e.target.value)} />
+        </Field>
+        <Field label="Email">
+          <input className={input} value={form.email || ""} onChange={e => set("email", e.target.value)} />
+        </Field>
+        <Field label="Phone">
+          <input className={input} value={form.phone || ""} onChange={e => set("phone", e.target.value)} />
+        </Field>
+        <Field label="Location" hint='e.g. "San Francisco, CA" — used by autofill'>
+          <input className={input} value={form.location || ""} onChange={e => set("location", e.target.value)} />
+        </Field>
+        <Field label="LinkedIn URL">
+          <input className={input} value={form.linkedin || ""} onChange={e => set("linkedin", e.target.value)} />
+        </Field>
+        <Field label="GitHub URL">
+          <input className={input} value={form.github || ""} onChange={e => set("github", e.target.value)} />
+        </Field>
+        <Field label="Personal website">
+          <input className={input} value={form.website || ""} onChange={e => set("website", e.target.value)} />
+        </Field>
+        <Field label="Daily application goal">
+          <input type="number" className={input} value={form.dailyGoal} onChange={e => set("dailyGoal", +e.target.value || 50)} />
+        </Field>
+      </div>
+
+      <Field label="Master resume" hint="Paste your full resume as plain text. Tailoring pulls bullets from here — it never invents experience.">
+        <textarea rows={14} className={input} value={form.masterResume} onChange={e => set("masterResume", e.target.value)}
+          placeholder={"Shreyas Bhaskar\nSoftware Engineer\n\nEXPERIENCE\n• Built X that did Y, improving Z by 40%\n• ..."} />
+      </Field>
+
+      <Field label="LaTeX resume skeleton (optional)"
+        hint="Paste your full .tex resume. Tailoring will keep your formatting and only rewrite the content — then you can download the tailored .tex or a compiled PDF per job. Requires ANTHROPIC_API_KEY.">
+        <textarea rows={10} className={input + " font-mono text-xs"} value={form.latexSkeleton || ""} onChange={e => set("latexSkeleton", e.target.value)}
+          placeholder={"\\documentclass{article}\n..."} />
+      </Field>
+
+      <div className="grid md:grid-cols-2 gap-4">
+        <Field label="Target roles (comma-separated)" hint='e.g. "Senior Software Engineer, Backend Engineer"'>
+          <input className={input} value={form.targetRoles} onChange={e => set("targetRoles", e.target.value)} />
+        </Field>
+        <Field label="Your seniority level" hint="Roles more than one level above or below this get pushed down the queue.">
+          <select className={input} value={form.seniorityLevel || "mid"} onChange={e => set("seniorityLevel", e.target.value)}>
+            <option value="intern">Intern / co-op</option>
+            <option value="entry">Entry level / new grad</option>
+            <option value="mid">Mid-level (SDE I–II, ~1–5 yrs)</option>
+            <option value="senior">Senior</option>
+            <option value="staff">Staff / Principal / Lead</option>
+            <option value="director">Director / VP / Head of</option>
+          </select>
+        </Field>
+        <Field label="Target locations (comma-separated)" hint='e.g. "Remote, New York, San Francisco"'>
+          <input className={input} value={form.targetLocations} onChange={e => set("targetLocations", e.target.value)} />
+        </Field>
+        <Field label="Salary floor (annual USD, 0 = none)">
+          <input type="number" className={input} value={form.salaryFloor} onChange={e => set("salaryFloor", +e.target.value || 0)} />
+        </Field>
+        <Field label="Excluded companies (comma-separated)">
+          <input className={input} value={form.excludedCompanies} onChange={e => set("excludedCompanies", e.target.value)} />
+        </Field>
+        <Field label="Cover letter tones (comma-separated)">
+          <input className={input} value={form.coverLetterTones} onChange={e => set("coverLetterTones", e.target.value)} />
+        </Field>
+        <Field label="Default tone">
+          <select className={input} value={form.defaultTone} onChange={e => set("defaultTone", e.target.value)}>
+            {tones.map(t => <option key={t} value={t}>{t}</option>)}
+          </select>
+        </Field>
+      </div>
+
+      <div className="bg-slate-800/60 border border-slate-700 rounded-2xl p-5 space-y-4">
+        <h3 className="font-semibold">Job sources <span className="text-xs font-normal text-slate-500">(official APIs only — no scraping)</span></h3>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={form.sources.remoteok} onChange={e => setSource("remoteok", e.target.checked)} />
+          RemoteOK (remote jobs, public API)
+        </label>
+        <Field label="Greenhouse boards (comma-separated board tokens)"
+          hint='The token from a company’s job board URL: boards.greenhouse.io/<token> — e.g. "gitlab, stripe"'>
+          <input className={input} value={form.sources.greenhouseBoards}
+            onChange={e => setSource("greenhouseBoards", e.target.value)} />
+        </Field>
+        <Field label="Lever companies (comma-separated)"
+          hint='From jobs.lever.co/<company> — e.g. "plaid"'>
+          <input className={input} value={form.sources.leverCompanies}
+            onChange={e => setSource("leverCompanies", e.target.value)} />
+        </Field>
+      </div>
+
+      <div className="bg-slate-800/60 border border-slate-700 rounded-2xl p-5 space-y-3">
+        <h3 className="font-semibold">⚡ Autofill bookmarklet</h3>
+        <p className="text-sm text-slate-400">
+          Drag this button to your <b>bookmarks bar</b>, then click it on any application page (Greenhouse, Lever, most others).
+          It fills your contact fields and pastes the cover letter you last copied.
+          <b className="text-slate-300"> You review the form and submit it yourself.</b>
+        </p>
+        <a ref={el => el && el.setAttribute("href", makeBookmarklet(profile || {}))}
+          onClick={e => { e.preventDefault(); notify("Don't click it here — drag it to your bookmarks bar, then use it on an application page."); }}
+          className="inline-block px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-semibold cursor-grab">
+          🪄 JobBlast Fill
+        </a>
+        <p className="text-xs text-amber-400/90">
+          Your contact details are baked into this button, so <b>re-drag it (replacing the old one) whenever you change them above and save</b>.
+        </p>
+        <p className="text-xs text-slate-500">
+          No bookmarks bar? Press ⌘⇧B in Chrome. For the cover letter: hit <b>copy</b> in the Review Queue before you click Fill —
+          Chrome blocks application pages from reading JobBlast directly, so the clipboard is the hand-off.
+        </p>
+      </div>
+
+      <button onClick={save} className="px-6 py-2.5 bg-blue-600 hover:bg-blue-500 rounded-lg font-semibold">Save profile</button>
+    </div>
+  );
+}
+
+// Runs on the employer's application page. Chrome blocks public HTTPS pages from
+// reaching localhost, so contact details are baked into the bookmarklet itself and
+// the cover letter comes from the clipboard. A live fetch is still tried first
+// (works on http pages / when the browser allows it) for the freshest data.
+function makeBookmarklet(p) {
+  const parts = String(p.name || "").trim().split(/\s+/);
+  const embedded = JSON.stringify({
+    firstName: parts[0] || "",
+    lastName: parts.slice(1).join(" "),
+    fullName: p.name || "",
+    email: p.email || "",
+    phone: p.phone || "",
+    linkedin: p.linkedin || "",
+    github: p.github || "",
+    website: p.website || "",
+    location: p.location || "",
+    coverLetter: ""
+  });
+  return "javascript:" + encodeURIComponent(`(async()=>{try{
+var d=${embedded},src='saved profile';
+try{var r=await fetch('http://localhost:3000/api/autofill?url='+encodeURIComponent(location.href),{mode:'cors'});
+if(r&&r.ok){var live=await r.json();if(live&&live.fullName!==undefined){d=live;src='JobBlast (live)'}}}catch(e){}
+if(!d.coverLetter){try{var c=await navigator.clipboard.readText();
+if(c&&c.trim().length>80&&!/^https?:\\/\\//.test(c.trim())){d.coverLetter=c;src+=' + clipboard cover letter'}}catch(e){}}
+var n=0;
+function setVal(el,v){
+  var proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto,'value').set.call(el,v);
+  el.dispatchEvent(new Event('input',{bubbles:true}));
+  el.dispatchEvent(new Event('change',{bubbles:true}));
+  el.style.outline='3px solid #22c55e';n++;
+}
+function fill(sels,v){
+  if(!v)return;
+  for(var i=0;i<sels.length;i++){
+    var el=document.querySelector(sels[i]);
+    if(el&&!el.value&&!el.disabled){setVal(el,v);return;}
+  }
+}
+fill(['#first_name','input[name="first_name"]','input[autocomplete="given-name"]','input[name*="firstName"]','input[id*="first-name"]'],d.firstName);
+fill(['#last_name','input[name="last_name"]','input[autocomplete="family-name"]','input[name*="lastName"]','input[id*="last-name"]'],d.lastName);
+fill(['input[name="name"]:not([type=hidden])','#name','input[autocomplete="name"]'],d.fullName);
+fill(['input[type="email"]','#email','input[name="email"]','input[name*="email"]'],d.email);
+fill(['input[type="tel"]','#phone','input[name="phone"]','input[name*="phone"]'],d.phone);
+fill(['input[name*="linkedin" i]','input[id*="linkedin" i]','input[aria-label*="LinkedIn" i]','input[name="urls[LinkedIn]"]'],d.linkedin);
+fill(['input[name*="github" i]','input[id*="github" i]','input[name="urls[GitHub]"]'],d.github);
+fill(['input[name*="website" i]','input[name*="portfolio" i]','input[name="urls[Portfolio]"]','input[name="urls[Other]"]'],d.website);
+fill(['#candidate-location','input[name="location"]','input[name*="location" i]','input[id*="location" i]','input[autocomplete="address-level2"]'],d.location);
+fill(['#cover_letter_text','textarea[name*="cover" i]','textarea[id*="cover" i]','textarea[name="comments"]','textarea[name*="additional" i]'],d.coverLetter);
+alert('JobBlast filled '+n+' field(s) from '+src+(d.coverLetterFor?' ['+d.coverLetterFor+']':'')+'.'
++(d.coverLetter?'':'\\n\\nNo cover letter found — copy one from the JobBlast Review Queue first, then click Fill again.')
++'\\n\\nReview everything, attach your resume file, and click submit yourself.');
+}catch(e){alert('JobBlast autofill failed: '+e.message)}})()`);
+}
+
+// ---------------- App shell ----------------
+
+function App() {
+  const [tab, setTab] = useState("dashboard");
+  const [profile, setProfile] = useState(null);
+  const [stats, setStats] = useState(null);
+  const [toast, setToast] = useState(null);
+  const toastTimer = useRef(null);
+
+  const notify = useCallback((msg, type = "ok") => {
+    setToast({ msg, type });
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 5000);
+  }, []);
+
+  const refreshStats = useCallback(async () => setStats(await api.get("/api/stats")), []);
+
+  useEffect(() => {
+    api.get("/api/profile").then(setProfile);
+    refreshStats();
+  }, [refreshStats]);
+
+  const tabs = [
+    ["dashboard", "📊 Dashboard"],
+    ["auto", "🤖 Auto-Apply"],
+    ["queue", "⚡ Review Queue"],
+    ["projects", "🔨 Projects"],
+    ["tracker", "📋 Tracker"],
+    ["profile", "👤 Profile"]
+  ];
+
+  return (
+    <div className="min-h-screen">
+      <header className="border-b border-slate-800 bg-slate-900/80 backdrop-blur sticky top-0 z-40">
+        <div className="max-w-6xl mx-auto px-6 py-3 flex items-center gap-6">
+          <div className="text-xl font-bold">🚀 JobBlast</div>
+          <nav className="flex gap-1">
+            {tabs.map(([key, label]) => (
+              <button key={key} onClick={() => setTab(key)}
+                className={`px-3 py-1.5 rounded-lg text-sm font-medium transition ${tab === key
+                  ? "bg-blue-600/30 text-blue-300" : "text-slate-400 hover:text-slate-200"}`}>
+                {label}
+              </button>
+            ))}
+          </nav>
+          {stats && (
+            <div className="ml-auto text-sm text-slate-400">
+              Today: <span className="text-slate-100 font-semibold">{stats.todayCount}</span>/{stats.dailyGoal}
+            </div>
+          )}
+        </div>
+      </header>
+
+      {tab === "dashboard" && <Dashboard stats={stats} refresh={refreshStats} notify={notify} goTo={setTab} />}
+      {tab === "auto" && <AutoApply notify={notify} refreshStats={refreshStats} />}
+      {tab === "projects" && <Projects notify={notify} />}
+      {tab === "queue" && profile && <ReviewQueue profile={profile} notify={notify} refreshStats={refreshStats} />}
+      {tab === "tracker" && <Tracker notify={notify} refreshStats={refreshStats} />}
+      {tab === "profile" && <Profile profile={profile} setProfile={setProfile} notify={notify} />}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
